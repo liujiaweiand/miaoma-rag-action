@@ -1,0 +1,989 @@
+openapi: 3.0.3
+info:
+  title: Miaoma RAG API
+  version: 0.1.0
+  description: |
+    Miaoma RAG 知识库 API。
+
+    服务默认运行在 http://localhost:3001，支持知识库管理、CSV/XLSX 文档入库、切片管理、向量检索、SSE 流式问答，以及带 API Key 鉴权的对外问答服务。
+servers:
+  - url: http://localhost:3001
+    description: 本地开发环境
+tags:
+  - name: 知识库
+    description: 知识库创建、查询和删除
+  - name: 文档与切片
+    description: 文档上传、切片查询和手动切片
+  - name: 检索
+    description: 知识库向量检索
+  - name: 问答
+    description: 知识库内部的 SSE 流式问答
+  - name: 服务调用
+    description: 对外问答服务和 API Key
+paths:
+  /api/knowledge-bases:
+    get:
+      tags:
+        - 知识库
+      summary: 查询知识库列表
+      operationId: listKnowledgeBases
+      responses:
+        '200':
+          description: 知识库列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/KnowledgeBase'
+    post:
+      tags:
+        - 知识库
+      summary: 创建知识库
+      operationId: createKnowledgeBase
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateKnowledgeBaseInput'
+            example:
+              name: miaoma
+              description: 学生成绩知识库
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KnowledgeBase'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/knowledge-bases/{kbId}:
+    parameters:
+      - $ref: '#/components/parameters/KnowledgeBaseId'
+    delete:
+      tags:
+        - 知识库
+      summary: 删除知识库
+      description: 删除指定知识库，同时删除其中的文档、切片、服务调用和 API Key。删除成功后不返回响应体。
+      operationId: deleteKnowledgeBase
+      responses:
+        '204':
+          description: 删除成功
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/knowledge-bases/{kbId}/documents:
+    parameters:
+      - $ref: '#/components/parameters/KnowledgeBaseId'
+    get:
+      tags:
+        - 文档与切片
+      summary: 查询知识库文档
+      operationId: listDocuments
+      responses:
+        '200':
+          description: 文档列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Document'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags:
+        - 文档与切片
+      summary: 上传 CSV/XLSX/XLS 文档
+      description: |
+        上传后端会创建文档记录，读取 CSV 或 XLSX/XLS 第一个工作表，切分文本并写入 pgvector。文档状态会经历 processing，成功后为 completed，失败后为 failed。
+      operationId: uploadDocument
+      requestBody:
+        required: true
+        content:
+          multipart/form-data:
+            schema:
+              $ref: '#/components/schemas/UploadDocumentInput'
+      responses:
+        '201':
+          description: 文档处理结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Document'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/knowledge-bases/{kbId}/documents/{documentId}/chunks:
+    parameters:
+      - $ref: '#/components/parameters/KnowledgeBaseId'
+      - $ref: '#/components/parameters/DocumentId'
+    get:
+      tags:
+        - 文档与切片
+      summary: 查询文档切片
+      operationId: listDocumentChunks
+      responses:
+        '200':
+          description: 切片列表，按 chunkNo 升序返回
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Chunk'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/knowledge-bases/{kbId}/chunks:
+    parameters:
+      - $ref: '#/components/parameters/KnowledgeBaseId'
+    post:
+      tags:
+        - 文档与切片
+      summary: 新增手动切片
+      description: documentId 不传时，后端会按 sourceName 创建一个手动文档。
+      operationId: createManualChunk
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateChunkInput'
+            example:
+              documentId: doc_example
+              sourceName: manual
+              content: '学生姓名: heyi\n成绩: 100'
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Chunk'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/knowledge-bases/{kbId}/retrieval/search:
+    parameters:
+      - $ref: '#/components/parameters/KnowledgeBaseId'
+    post:
+      tags:
+        - 检索
+      summary: 执行知识库向量检索
+      description: 使用 Embedding 生成查询向量，并在指定知识库内按 kbId metadata 过滤后进行相似度搜索。
+      operationId: searchKnowledgeBase
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RetrievalParamsInput'
+            example:
+              query: heyi 的成绩是多少？
+              topK: 10
+              minScore: 0
+              denseWeight: 0.5
+              rewriteQuery: false
+              rerank: false
+              documentAggregation: true
+      responses:
+        '201':
+          description: 检索结果
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RetrievalResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/knowledge-bases/{kbId}/chat/stream:
+    parameters:
+      - $ref: '#/components/parameters/KnowledgeBaseId'
+    post:
+      tags:
+        - 问答
+      summary: 知识库 SSE 流式问答
+      description: |
+        先执行知识库检索，再将命中切片作为上下文交给 ChatOpenAI。响应为 Server-Sent Events，每个事件包含 event 行和 data 行。
+
+        事件顺序通常为 metadata、sources、多个 delta、done；发生异常时发送 error。
+      operationId: streamKnowledgeBaseChat
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ChatRequest'
+            example:
+              message: heyi 的成绩是多少？
+              query: heyi 的成绩是多少？
+              topK: 10
+              minScore: 0
+              denseWeight: 0.5
+              rewriteQuery: false
+              rerank: false
+              documentAggregation: true
+      responses:
+        '200':
+          description: SSE 流式事件
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: '事件格式：event: <type>\\ndata: <JSON>\\n\\n'
+              example: |
+                event: metadata
+                data: {"type":"metadata","requestId":"req_xxx","conversationId":"conv_xxx"}
+
+                event: sources
+                data: {"type":"sources","sources":[]}
+
+                event: delta
+                data: {"type":"delta","content":"回答片段"}
+
+                event: done
+                data: {"type":"done"}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+
+  /api/knowledge-bases/{kbId}/service-calls:
+    parameters:
+      - $ref: '#/components/parameters/KnowledgeBaseId'
+    get:
+      tags:
+        - 服务调用
+      summary: 查询知识库服务调用
+      operationId: listServiceCalls
+      responses:
+        '200':
+          description: 服务调用列表
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/ServiceCall'
+        '404':
+          $ref: '#/components/responses/NotFound'
+    post:
+      tags:
+        - 服务调用
+      summary: 创建服务调用
+      description: 创建一个保存检索参数的对外问答服务配置。
+      operationId: createServiceCall
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateServiceCallInput'
+            example:
+              name: 学生成绩问答 API
+              description: 给业务系统调用
+              topK: 10
+              minScore: 0
+              denseWeight: 0.5
+              rewriteQuery: false
+              rerank: false
+              documentAggregation: true
+      responses:
+        '201':
+          description: 创建成功
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ServiceCall'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/knowledge-bases/{kbId}/service-calls/{serviceCallId}/api-keys:
+    parameters:
+      - $ref: '#/components/parameters/KnowledgeBaseId'
+      - $ref: '#/components/parameters/ServiceCallId'
+    post:
+      tags:
+        - 服务调用
+      summary: 生成服务调用 API Key
+      operationId: createApiKey
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateApiKeyInput'
+            example:
+              name: 默认 API Key
+              creator: heyi
+      responses:
+        '201':
+          description: API Key 创建成功。密钥只应在安全环境中保存。
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ApiKey'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+  /api/service-calls/{serviceCallId}/chat/stream:
+    parameters:
+      - $ref: '#/components/parameters/ServiceCallId'
+    post:
+      tags:
+        - 服务调用
+      summary: 使用 API Key 调用对外 SSE 问答
+      description: 服务端根据 serviceCallId 对应服务配置执行检索和流式回答。
+      operationId: streamServiceCallChat
+      security:
+        - bearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ServiceChatRequest'
+            example:
+              message: heyi 的成绩是多少？
+              query: heyi 的成绩是多少？
+              conversationId: conv_example
+      responses:
+        '200':
+          description: SSE 流式事件
+          content:
+            text/event-stream:
+              schema:
+                type: string
+                description: '事件格式：event: <type>\\ndata: <JSON>\\n\\n'
+              example: |
+                event: metadata
+                data: {"type":"metadata","requestId":"req_xxx","conversationId":"conv_xxx"}
+
+                event: sources
+                data: {"type":"sources","sources":[]}
+
+                event: delta
+                data: {"type":"delta","content":"回答片段"}
+
+                event: done
+                data: {"type":"done"}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '404':
+          $ref: '#/components/responses/NotFound'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: API-Key
+      description: '填写服务调用接口生成的 API Key，最终请求头为 Authorization: Bearer <API_KEY>'
+  parameters:
+    KnowledgeBaseId:
+      name: kbId
+      in: path
+      required: true
+      description: 知识库 ID
+      schema:
+        type: string
+        minLength: 1
+      example: kb_example
+    DocumentId:
+      name: documentId
+      in: path
+      required: true
+      description: 文档 ID
+      schema:
+        type: string
+        minLength: 1
+      example: doc_example
+    ServiceCallId:
+      name: serviceCallId
+      in: path
+      required: true
+      description: 服务调用 ID
+      schema:
+        type: string
+        minLength: 1
+      example: svc_example
+  responses:
+    BadRequest:
+      description: 请求参数校验失败或文件格式不支持
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    Unauthorized:
+      description: 缺少或格式错误的 Bearer API Key
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+    NotFound:
+      description: 资源或 API Key 不存在
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/ErrorResponse'
+  schemas:
+    ErrorResponse:
+      type: object
+      properties:
+        statusCode:
+          type: integer
+          example: 400
+        message:
+          oneOf:
+            - type: string
+            - type: array
+              items:
+                type: string
+            - type: object
+              additionalProperties: true
+        error:
+          type: string
+          example: Bad Request
+      additionalProperties: true
+
+    DocumentStatus:
+      type: string
+      enum:
+        - pending
+        - processing
+        - completed
+        - failed
+
+    KnowledgeBase:
+      type: object
+      required:
+        - id
+        - name
+        - documentCount
+        - chunkCount
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          minLength: 1
+          example: kb_01
+        name:
+          type: string
+          minLength: 1
+          example: miaoma
+        description:
+          type: string
+          example: 学生成绩知识库
+        documentCount:
+          type: integer
+          minimum: 0
+          example: 1
+        chunkCount:
+          type: integer
+          minimum: 0
+          example: 2
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateKnowledgeBaseInput:
+      type: object
+      required:
+        - name
+      properties:
+        name:
+          type: string
+          minLength: 1
+          example: miaoma
+        description:
+          type: string
+          example: 学生成绩知识库
+
+    Document:
+      type: object
+      required:
+        - id
+        - knowledgeBaseId
+        - name
+        - status
+        - strategyName
+        - chunkCount
+        - importType
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          minLength: 1
+          example: doc_01
+        knowledgeBaseId:
+          type: string
+          minLength: 1
+          example: kb_01
+        name:
+          type: string
+          minLength: 1
+          example: student.csv
+        status:
+          $ref: '#/components/schemas/DocumentStatus'
+        strategyName:
+          type: string
+          example: miaoma_init_version
+        chunkCount:
+          type: integer
+          minimum: 0
+          example: 2
+        importType:
+          type: string
+          enum:
+            - local-upload
+            - manual
+          example: local-upload
+        errorMessage:
+          type: string
+          description: 处理失败时的错误信息
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    UploadDocumentInput:
+      type: object
+      required:
+        - file
+      properties:
+        file:
+          type: string
+          format: binary
+          description: CSV、XLSX 或 XLS 文件
+
+    Chunk:
+      type: object
+      required:
+        - id
+        - knowledgeBaseId
+        - documentId
+        - chunkNo
+        - sourceName
+        - content
+        - charCount
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          minLength: 1
+          example: doc_01-0
+        knowledgeBaseId:
+          type: string
+          minLength: 1
+          example: kb_01
+        documentId:
+          type: string
+          minLength: 1
+          example: doc_01
+        chunkNo:
+          type: integer
+          minimum: 0
+          example: 0
+        sourceName:
+          type: string
+          minLength: 1
+          example: student.csv
+        content:
+          type: string
+          minLength: 1
+          example: '学生姓名: heyi\n成绩: 100'
+        charCount:
+          type: integer
+          minimum: 0
+          example: 24
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateChunkInput:
+      type: object
+      required:
+        - content
+      properties:
+        documentId:
+          type: string
+          minLength: 1
+          description: 不传时自动创建手动文档
+          example: doc_01
+        sourceName:
+          type: string
+          minLength: 1
+          default: manual
+          example: manual
+        content:
+          type: string
+          minLength: 1
+          example: '学生姓名: heyi\n成绩: 100'
+
+    RetrievalParamsInput:
+      type: object
+      required:
+        - query
+      properties:
+        query:
+          type: string
+          minLength: 1
+          example: heyi 的成绩是多少？
+        topK:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 10
+          example: 10
+        minScore:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0
+          example: 0
+        denseWeight:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0.5
+          example: 0.5
+        rewriteQuery:
+          type: boolean
+          default: false
+          example: false
+        rerank:
+          type: boolean
+          default: false
+          example: false
+        documentAggregation:
+          type: boolean
+          default: true
+          example: true
+
+    ChatRequest:
+      allOf:
+        - $ref: '#/components/schemas/RetrievalParamsInput'
+        - type: object
+          required:
+            - message
+          properties:
+            conversationId:
+              type: string
+              minLength: 1
+              example: conv_example
+            message:
+              type: string
+              minLength: 1
+              example: heyi 的成绩是多少？
+
+    RetrievalResult:
+      type: object
+      required:
+        - chunkId
+        - documentId
+        - sourceName
+        - content
+        - score
+      properties:
+        chunkId:
+          type: string
+          minLength: 1
+          example: doc_01-0
+        documentId:
+          type: string
+          minLength: 1
+          example: doc_01
+        sourceName:
+          type: string
+          minLength: 1
+          example: student.csv
+        content:
+          type: string
+          minLength: 1
+          example: '学生姓名: heyi\n成绩: 100'
+        score:
+          type: number
+          minimum: 0
+          maximum: 1
+          example: 0.99
+        metadata:
+          type: object
+          additionalProperties: true
+
+    RetrievalResponse:
+      type: object
+      required:
+        - query
+        - params
+        - results
+      properties:
+        query:
+          type: string
+          minLength: 1
+        params:
+          $ref: '#/components/schemas/RetrievalParamsInput'
+        results:
+          type: array
+          items:
+            $ref: '#/components/schemas/RetrievalResult'
+
+    ServiceCallParams:
+      type: object
+      properties:
+        topK:
+          type: integer
+          minimum: 1
+          maximum: 50
+          default: 10
+          example: 10
+        minScore:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0
+          example: 0
+        denseWeight:
+          type: number
+          minimum: 0
+          maximum: 1
+          default: 0.5
+          example: 0.5
+        rewriteQuery:
+          type: boolean
+          default: false
+          example: false
+        rerank:
+          type: boolean
+          default: false
+          example: false
+        documentAggregation:
+          type: boolean
+          default: true
+          example: true
+
+    CreateServiceCallInput:
+      allOf:
+        - $ref: '#/components/schemas/ServiceCallParams'
+        - type: object
+          required:
+            - name
+          properties:
+            name:
+              type: string
+              minLength: 1
+              example: 学生成绩问答 API
+            description:
+              type: string
+              example: 给业务系统调用
+
+    ApiKey:
+      type: object
+      required:
+        - id
+        - serviceCallId
+        - name
+        - key
+        - creator
+        - createdAt
+        - updatedAt
+      properties:
+        id:
+          type: string
+          minLength: 1
+          example: key_01
+        serviceCallId:
+          type: string
+          minLength: 1
+          example: svc_01
+        name:
+          type: string
+          minLength: 1
+          example: 默认 API Key
+        key:
+          type: string
+          minLength: 1
+          example: mk_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+        creator:
+          type: string
+          minLength: 1
+          example: heyi
+        createdAt:
+          type: string
+          format: date-time
+        updatedAt:
+          type: string
+          format: date-time
+
+    CreateApiKeyInput:
+      type: object
+      properties:
+        name:
+          type: string
+          minLength: 1
+          default: 默认 API Key
+          example: 默认 API Key
+        creator:
+          type: string
+          minLength: 1
+          default: heyi
+          example: heyi
+
+    ServiceCall:
+      allOf:
+        - $ref: '#/components/schemas/CreateServiceCallInput'
+        - type: object
+          required:
+            - id
+            - knowledgeBaseId
+            - apiKeys
+            - createdAt
+            - updatedAt
+          properties:
+            id:
+              type: string
+              minLength: 1
+              example: svc_01
+            knowledgeBaseId:
+              type: string
+              minLength: 1
+              example: kb_01
+            apiKeys:
+              type: array
+              items:
+                $ref: '#/components/schemas/ApiKey'
+            createdAt:
+              type: string
+              format: date-time
+            updatedAt:
+              type: string
+              format: date-time
+
+    ServiceChatRequest:
+      type: object
+      required:
+        - message
+      properties:
+        conversationId:
+          type: string
+          minLength: 1
+          example: conv_example
+        query:
+          type: string
+          minLength: 1
+          description: 可选的检索查询；不传时使用 message
+          example: heyi 的成绩是多少？
+        message:
+          type: string
+          minLength: 1
+          example: heyi 的成绩是多少？
+
+    MetadataStreamEvent:
+      type: object
+      required:
+        - type
+        - requestId
+        - conversationId
+      properties:
+        type:
+          type: string
+          enum:
+            - metadata
+        requestId:
+          type: string
+          minLength: 1
+        conversationId:
+          type: string
+          minLength: 1
+
+    SourcesStreamEvent:
+      type: object
+      required:
+        - type
+        - sources
+      properties:
+        type:
+          type: string
+          enum:
+            - sources
+        sources:
+          type: array
+          items:
+            $ref: '#/components/schemas/RetrievalResult'
+
+    DeltaStreamEvent:
+      type: object
+      required:
+        - type
+        - content
+      properties:
+        type:
+          type: string
+          enum:
+            - delta
+        content:
+          type: string
+
+    DoneStreamEvent:
+      type: object
+      required:
+        - type
+      properties:
+        type:
+          type: string
+          enum:
+            - done
+
+    ErrorStreamEvent:
+      type: object
+      required:
+        - type
+        - message
+      properties:
+        type:
+          type: string
+          enum:
+            - error
+        message:
+          type: string
+          minLength: 1
+
+    ChatStreamEvent:
+      oneOf:
+        - $ref: '#/components/schemas/MetadataStreamEvent'
+        - $ref: '#/components/schemas/SourcesStreamEvent'
+        - $ref: '#/components/schemas/DeltaStreamEvent'
+        - $ref: '#/components/schemas/DoneStreamEvent'
+        - $ref: '#/components/schemas/ErrorStreamEvent'
+      discriminator:
+        propertyName: type
+        mapping:
+          metadata: '#/components/schemas/MetadataStreamEvent'
+          sources: '#/components/schemas/SourcesStreamEvent'
+          delta: '#/components/schemas/DeltaStreamEvent'
+          done: '#/components/schemas/DoneStreamEvent'
+          error: '#/components/schemas/ErrorStreamEvent'
